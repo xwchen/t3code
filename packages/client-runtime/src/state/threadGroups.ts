@@ -53,6 +53,36 @@ export function adjacentGroupMembers<T extends Grouped>(
   return result;
 }
 
+// Within each group's block, the members `first` picks list before the rest. Both keep their order,
+// and so do the blocks and every ungrouped thread. Expects each group's members to be adjacent, as
+// `adjacentGroupMembers` lists them. Returns `threads` itself when nothing moves.
+export function listFirstWithinGroups<T extends Grouped>(
+  threads: readonly T[],
+  first: (thread: T) => boolean,
+): readonly T[] {
+  let result: T[] | null = null;
+  let start = 0;
+  while (start < threads.length) {
+    const groupId = threads[start]!.group?.id;
+    let end = start + 1;
+    if (groupId !== undefined) {
+      while (end < threads.length && threads[end]!.group?.id === groupId) end += 1;
+    }
+    const block = threads.slice(start, end);
+    const lead = block.filter(first);
+    const sorted =
+      lead.length === 0 || lead.length === block.length
+        ? block
+        : [...lead, ...block.filter((thread) => !first(thread))];
+    if (result === null && sorted.some((thread, index) => thread !== block[index])) {
+      result = threads.slice(0, start);
+    }
+    result?.push(...sorted);
+    start = end;
+  }
+  return result ?? threads;
+}
+
 // A pinned member keeps the whole group in Pinned. Snoozed and settled members are not passed in:
 // those decisions stay per thread.
 export function placePinnedGroups<T extends Grouped>(pinned: T[], active: T[]) {
