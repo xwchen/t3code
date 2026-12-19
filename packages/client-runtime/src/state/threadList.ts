@@ -15,8 +15,9 @@ import {
   threadSearchSubject,
   type ThreadSearchShell,
 } from "./threadSearch.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import { adjacentGroupMembers, listFirstWithinGroups, placePinnedGroups } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
+import { resolveThreadRequest } from "./threadStatus.ts";
 import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
 import {
   sortActiveThreadsByOrderKey,
@@ -249,15 +250,22 @@ export function partitionThreadList<T extends PartitionableThread>(
   }
 
   placePinnedGroups(pinned, active);
-  const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
+  // A group lists the members waiting on the user's answer first, so they show under its heading.
+  const pinnedThreads = listFirstWithinGroups(
+    adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned)),
+    waitsForUserInput,
+  );
   // Project folders show flat rows, so hidden groups must not change send order.
   const activeThreads = input.sortActiveBySend
     ? sortWorkingThreadsBySend(active)
-    : adjacentGroupMembers(
-        workingShelfEnabled
-          ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
-          : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
-        true,
+    : listFirstWithinGroups(
+        adjacentGroupMembers(
+          workingShelfEnabled
+            ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
+            : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
+          true,
+        ),
+        waitsForUserInput,
       );
   const workingThreads = adjacentGroupMembers(sortWorkingThreadsBySend(working), true);
   const snoozedByWake = sortSnoozedThreads(snoozed);
@@ -284,6 +292,11 @@ export function partitionThreadList<T extends PartitionableThread>(
     ],
     nextSnoozeWakeAt,
   };
+}
+
+// The row status Input: the agent asked the user a question. Approvals and guest requests differ.
+function waitsForUserInput(thread: PartitionableThread): boolean {
+  return resolveThreadRequest(thread) === "input";
 }
 
 function pushToSection<T>(
