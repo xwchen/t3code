@@ -1293,6 +1293,7 @@ function ThreadListRowView(props: ThreadRowData) {
         snoozeSupported: context.snoozeSupported,
         snoozable: canSnooze(thread, { now: snoozeGateNow }),
         snoozed: snoozedRow,
+        settled: thread.settledOverride === "settled",
       }),
     };
   };
@@ -2181,7 +2182,7 @@ function threadRowMenu(input: {
       trailing: copy,
     });
   }
-  if (input.variant === "slim") {
+  if (input.variant === "slim" || input.thread.settledOverride === "settled") {
     return layout({
       ...shared,
       direct: [

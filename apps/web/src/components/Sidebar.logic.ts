@@ -555,6 +555,42 @@ function orderKeysWithin(
 }
 
 /**
+ * The members of a group that a group move or pin writes keys for. A settled member listed in its
+ * live group takes none: the server refuses an order key for it and a pin key would reopen it.
+ * In Pinned, unpinned members follow the pinned ones and hold no place of their own.
+ */
+export function sidebarKeyedGroupMembers<
+  T extends { readonly settledOverride?: string | null; readonly pinnedAt?: unknown },
+>(members: readonly T[], section: "pinned" | "active"): T[] {
+  return members.filter(
+    (member) =>
+      member.settledOverride !== "settled" && (section !== "pinned" || member.pinnedAt != null),
+  );
+}
+
+/**
+ * Rows a drop may write keys for: draggable rows on an environment the user can operate, less
+ * settled members of live groups. The dragged row stays, because a drop un-settles it first.
+ */
+export function sidebarWritableKeys<
+  T extends { readonly environmentId: EnvironmentId; readonly settledOverride?: string | null },
+>(input: {
+  readonly draggableThreadKeys: Iterable<string>;
+  readonly threadByKey: ReadonlyMap<string, T>;
+  readonly operableEnvironments: ReadonlySet<EnvironmentId>;
+  readonly draggedKey: string | undefined;
+}): Set<string> {
+  const writable = new Set<string>();
+  for (const key of input.draggableThreadKeys) {
+    const thread = input.threadByKey.get(key);
+    if (!thread || !input.operableEnvironments.has(thread.environmentId)) continue;
+    if (thread.settledOverride === "settled" && key !== input.draggedKey) continue;
+    writable.add(key);
+  }
+  return writable;
+}
+
+/**
  * The key writes that move a group to `target`. `members` are the group's threads that hold a
  * place in the section, in order. They take new keys in a row, so the group stays one block.
  */

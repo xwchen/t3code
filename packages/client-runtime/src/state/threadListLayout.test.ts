@@ -11,6 +11,7 @@ import {
   changeThreadSwipe,
   DEFAULT_THREAD_SWIPES,
   partitionThreadList,
+  resolveThreadListSwipeActions,
   resolveThreadSwipeButtons,
   threadGroupHeadingsEqual,
   threadTitleActions,
@@ -225,4 +226,18 @@ describe("buildThreadListItems", () => {
       `${settledOpen!.id}:end=true:active=true:wake=false:div=false`,
     ]);
   });
+});
+
+it("offers Un-settle on a settled row listed in its live group", () => {
+  const swipe = (variant: "card" | "slim", settled: boolean) =>
+    resolveThreadListSwipeActions({
+      variant,
+      settled,
+      settlementSupported: true,
+      snoozeSupported: true,
+      snoozable: false,
+    }).primary;
+  expect(swipe("card", true)).toBe("unsettle");
+  expect(swipe("slim", false)).toBe("unsettle");
+  expect(swipe("card", false)).toBe("settle");
 });

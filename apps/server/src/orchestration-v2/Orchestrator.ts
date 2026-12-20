@@ -5890,8 +5890,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             unsettledAt: thread.activeOrderKey == null ? (thread.unsettledAt ?? null) : null,
             pinnedAt: null,
             pinOrderKey: null,
-            activeOrderKey: null,
-            activeOrderAt: null,
+            // A group member stays in its live group while settled, so a place the user dragged it
+            // to stays too, also when it reopens.
+            activeOrderKey: thread.group ? thread.activeOrderKey : null,
+            activeOrderAt: thread.group ? thread.activeOrderAt : null,
             snoozedUntil: null,
             snoozedAt: null,
             updatedAt:

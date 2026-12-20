@@ -24,6 +24,8 @@ import {
   sidebarMarkerId,
   planSidebarGroupMove,
   planSidebarThreadDrop,
+  sidebarKeyedGroupMembers,
+  sidebarWritableKeys,
   applySidebarThreadDrop,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
@@ -1154,5 +1156,36 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("settled members listed in a live group", () => {
+  const environmentId = EnvironmentId.make("env-local");
+  const row = (id: string, settled: boolean, pinned = false) => ({
+    id,
+    environmentId,
+    settledOverride: settled ? ("settled" as const) : null,
+    pinnedAt: pinned ? "2026-04-10T00:00:00.000Z" : null,
+  });
+  const members = [row("pinned", false, true), row("open", false), row("done", true)];
+
+  it("leaves them out of a group move and a group pin", () => {
+    expect(sidebarKeyedGroupMembers(members, "active").map(({ id }) => id)).toEqual([
+      "pinned",
+      "open",
+    ]);
+    expect(sidebarKeyedGroupMembers(members, "pinned").map(({ id }) => id)).toEqual(["pinned"]);
+  });
+
+  it("writes no key for them unless the row is the one being dragged", () => {
+    const writable = (draggedKey: string | undefined) =>
+      sidebarWritableKeys({
+        draggableThreadKeys: members.map(({ id }) => id),
+        threadByKey: new Map(members.map((member) => [member.id, member])),
+        operableEnvironments: new Set([environmentId]),
+        draggedKey,
+      });
+    expect([...writable("open")]).toEqual(["pinned", "open"]);
+    expect([...writable("done")]).toEqual(["pinned", "open", "done"]);
   });
 });

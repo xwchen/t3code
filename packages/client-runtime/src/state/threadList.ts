@@ -249,7 +249,8 @@ export function partitionThreadList<T extends PartitionableThread>(
   }
 
   placePinnedGroups(pinned, active);
-  placeSettledMembers(settled, pinned, active);
+  // Project folders hide thread groups, so a settled member there has no group to stay in.
+  if (!input.sortActiveBySend) placeSettledMembers(settled, pinned, active);
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   // Project folders show flat rows, so hidden groups must not change send order.
   const activeThreads = input.sortActiveBySend

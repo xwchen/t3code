@@ -212,6 +212,8 @@ import {
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
   planSidebarGroupMove,
+  sidebarKeyedGroupMembers,
+  sidebarWritableKeys,
   threadGroupDestinations,
   planSidebarThreadDrop,
   resolveAdjacentThreadId,
@@ -458,6 +460,7 @@ function deriveSidebarReorderKeys(input: {
   readonly draggableThreadKeys: ReadonlySet<string>;
   readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly operableEnvironments: ReadonlySet<EnvironmentId>;
+  readonly draggedKey: string | undefined;
 }) {
   if (!input.enabled) {
     return {
@@ -479,14 +482,7 @@ function deriveSidebarReorderKeys(input: {
   )) {
     activeKeysById.set(threadShellKey(thread), key);
   }
-  const reorderableKeys = new Set<string>();
-  for (const key of input.draggableThreadKeys) {
-    const thread = input.threadByKey.get(key);
-    if (thread && input.operableEnvironments.has(thread.environmentId)) {
-      reorderableKeys.add(key);
-    }
-  }
-  return { pinnedKeysById, activeKeysById, reorderableKeys };
+  return { pinnedKeysById, activeKeysById, reorderableKeys: sidebarWritableKeys(input) };
 }
 
 function scrollSidebarToTop(content: HTMLElement | null) {
@@ -729,7 +725,15 @@ function useSidebarThreads(input: {
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
-    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
+    // A settled member listed in its live group still un-settles and is skipped like Settled rows.
+    settledThreadKeys: new Set(
+      [
+        ...settledThreads,
+        ...[...pinnedThreads, ...activeThreads].filter(
+          (thread) => thread.settledOverride === "settled",
+        ),
+      ].map(threadShellKey),
+    ),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
@@ -1532,7 +1536,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
     outline.section === "pinned"
       ? (pinnedThreadsByGroup.get(outline.group.id) ?? EMPTY_THREADS)
-      : outline.members;
+      : sidebarKeyedGroupMembers(outline.members, "active");
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
@@ -2631,6 +2635,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draggableThreadKeys,
     threadByKey,
     operableEnvironments,
+    draggedKey: dragState?.activeKey,
   });
   const draggedKey = dragState?.activeKey;
   const dragActivationY = dragState?.activationY;
@@ -2644,8 +2649,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const order = pinned ? target.pinnedOrder : target.activeOrder;
       const current = pinned ? pinnedKeys : activeKeys;
       if (order.every((key, index) => key === current[index])) return null;
-      // Unpinned members of a pinned group follow its pinned members and hold no place of their own.
-      const members = outline.members.filter((member) => !pinned || member.pinnedAt != null);
+      const members = sidebarKeyedGroupMembers(outline.members, pinned ? "pinned" : "active");
       const assignments = planSidebarGroupMove({
         members: members.map(threadShellKey),
         target,
@@ -4125,7 +4129,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           variantAction={
                             section === "snoozed"
                               ? "unsnooze"
-                              : section === "settled"
+                              : settledThreadKeys.has(threadKey)
                                 ? "unsettle"
                                 : "settle"
                           }

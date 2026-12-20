@@ -1600,7 +1600,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
 
-  const canUnsettle = variant === "slim";
+  const canUnsettle = variant === "slim" || thread.settledOverride === "settled";
   // The gate's only time-dependent edge is the queued-turn grace window, so its
   // expiry is known without a clock: evaluate at the message's own timestamp.
   // A gate held by runtime status has no expiry, and no clock tick opens it.
@@ -1616,6 +1616,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     snoozeSupported: props.snoozeSupported,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
     snoozed: snoozedRow,
+    settled: thread.settledOverride === "settled",
   });
   const snoozePresets =
     swipeActions.secondary === "snooze" && props.snoozePresetMinute && props.resolvedSnoozePresets

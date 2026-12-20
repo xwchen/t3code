@@ -404,6 +404,23 @@ describe("omitOlderSettledShells", () => {
     });
   });
 
+  it("keeps an older settled member while its group has an unsettled member", () => {
+    const live = { id: "live", name: "Live" };
+    const done = { id: "done", name: "Done" };
+    const result = omit([
+      ...newest,
+      row("live-open", null, { group: live }),
+      row("live-old", 30, { group: live }),
+      row("done-old", 30, { group: done }),
+      row("done-older", 40, { group: done }),
+    ]);
+    expect(result.threads.map((thread) => thread.id)).toEqual([
+      ...newest.map((thread) => thread.id),
+      "live-open",
+      "live-old",
+    ]);
+  });
+
   it("keeps older rows that are snoozed, live, or above a kept subagent or side chat, and still counts them", () => {
     const threads = [
       ...newest,

@@ -344,10 +344,23 @@ function omitOlderSettledShellsWith(
   const nowMs = DateTime.toEpochMillis(input.now);
   const beforeMs = facts.olderSettledBeforeMs ?? nowMs;
   const ancestorIds = hiddenChildAncestorIds(input.threads);
+  // Clients list a settled member inside its group while another member is unsettled.
+  const liveGroupIds = new Set<string>();
+  for (const thread of input.threads) {
+    if (
+      thread.group &&
+      thread.settledOverride !== "settled" &&
+      thread.archivedAt === null &&
+      isListedThreadLineage(thread.lineage)
+    ) {
+      liveGroupIds.add(thread.group.id);
+    }
+  }
   const threads = input.threads.filter(
     (thread) =>
       !isOlderSettledThreadShell(thread, beforeMs) ||
       thread.pinnedAt != null ||
+      (thread.group != null && liveGroupIds.has(thread.group.id)) ||
       // Clients hide the copy a move left in the linked environment only while they hold this row.
       isMovedThreadId(thread.id) ||
       (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) ||
@@ -380,8 +393,9 @@ export function omitIdleSubagentShells(
 /**
  * Opted-in snapshots keep the 25 newest settled top-level threads (and ties) and count the rest per
  * project in `olderSettled`; clients page them with `getOlderSettledThreads`. Older rows stay while
- * pinned, snoozed, live, above a kept subagent, side chat or subagent parent, or the parent of a
- * task in a linked environment, so walks over shell rows and other environments' tasks find them.
+ * pinned, snoozed, live, above a kept subagent, side chat or subagent parent, the parent of a
+ * task in a linked environment, or in a group with an unsettled member, so walks over shell rows,
+ * other environments' tasks and live groups find them.
  */
 export function omitOlderSettledShells(input: {
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;

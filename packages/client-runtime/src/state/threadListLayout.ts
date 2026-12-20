@@ -235,6 +235,8 @@ export function resolveThreadListSwipeActions(input: {
   readonly snoozeSupported: boolean;
   readonly snoozable: boolean;
   readonly snoozed?: boolean;
+  /** A settled member listed in its live group is not a slim row, but it still un-settles. */
+  readonly settled?: boolean;
 }): {
   readonly primary: Exclude<ThreadListSwipeAction, "snooze">;
   readonly secondary: "snooze" | null;
@@ -243,7 +245,7 @@ export function resolveThreadListSwipeActions(input: {
     return { primary: "unsnooze", secondary: null };
   }
   const primary = input.settlementSupported
-    ? input.variant === "slim"
+    ? input.variant === "slim" || input.settled === true
       ? "unsettle"
       : "settle"
     : "archive";

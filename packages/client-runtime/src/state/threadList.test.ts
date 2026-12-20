@@ -91,4 +91,18 @@ describe("partitionThreadList", () => {
     expect(partition.activeThreads).toEqual([]);
     expect(partition.settledThreads).toEqual([]);
   });
+  it("keeps settled threads in Settled in project folders, which hide groups", () => {
+    const group = { id: "group-a", name: "Alpha" };
+    const partition = partitionThreadList({
+      threads: [
+        { ...shell("open", null), group },
+        { ...shell("done", null), group, settledOverride: "settled" },
+      ],
+      now: "2026-04-10T12:00:00.000Z",
+      sortActiveBySend: true,
+    });
+
+    expect(partition.activeThreads.map((thread) => thread.id)).toEqual(["open"]);
+    expect(partition.settledThreads.map((thread) => thread.id)).toEqual(["done"]);
+  });
 });

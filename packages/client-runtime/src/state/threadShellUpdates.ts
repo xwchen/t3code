@@ -25,8 +25,9 @@ export const settle: ThreadShellUpdate = (thread, now, accepted) =>
         settledOverride: "settled",
         settledAt: thread.settledOverride === "settled" ? (thread.settledAt ?? now) : now,
         unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,
-        activeOrderKey: null,
-        activeOrderAt: null,
+        // As on the server: a group member keeps its place in its live group.
+        activeOrderKey: thread.group ? thread.activeOrderKey : null,
+        activeOrderAt: thread.group ? thread.activeOrderAt : null,
         pinnedAt: null,
         pinOrderKey: null,
         snoozedAt: null,
