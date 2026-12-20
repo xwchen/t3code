@@ -157,14 +157,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         yield* (yield* wsClient(appSession))[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
           message("app"),
         );
+        // A phone that redeemed a pairing link is a paired device.
+        const pairing = yield* auth.issuePairingCredential();
+        const phone = yield* auth.exchangeBootstrapCredentialForAccessToken(
+          pairing.credential,
+          undefined,
+          { deviceType: "mobile", os: "iOS" },
+        );
+        const phoneSession = yield* auth.authenticateHttpRequest(bearer(phone.access_token));
+        yield* (yield* wsClient(phoneSession))[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          message("phone"),
+        );
 
         expect(rawSession.principal).toBe("automation");
         expect(appSession.principal).toBe("desktop-app");
+        expect(phoneSession.principal).toBe("paired-device");
         expect(refused).toMatchObject({ _tag: "EnvironmentAuthorizationError" });
         expect(arrived).toEqual([
           { id: "agent-note", by: "agent", text: NOTE },
           { id: "agent-handoff", by: "agent", text: NOTE },
           { id: "app", by: "user", text: NOTE },
+          { id: "phone", by: "user", text: NOTE },
         ]);
         expect(logs.filter((line) => line.includes("Refused human input"))).toHaveLength(1);
       }).pipe(
