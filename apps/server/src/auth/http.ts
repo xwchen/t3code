@@ -38,6 +38,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import { HUMAN_INPUT_REFUSED_LOG } from "./RpcAuthorization.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
@@ -128,6 +129,21 @@ export function failEnvironmentInvalidRequest(reason: EnvironmentRequestInvalidR
     ),
   );
 }
+
+/**
+ * A pairing code or an approved Connect device redeems as a paired device, which may send a
+ * person's input, so only the app or a paired device may mint one. Logs each refusal once.
+ */
+const requireHumanSessionToPair = Effect.fn("environment.auth.requireHumanSessionToPair")(
+  function* (method: string) {
+    const { principal = "automation" } = yield* EnvironmentAuthenticatedPrincipal;
+    if (principal === "desktop-app" || principal === "paired-device") return;
+    yield* Effect.logWarning(HUMAN_INPUT_REFUSED_LOG).pipe(
+      Effect.annotateLogs({ method, principal }),
+    );
+    return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
+  },
+);
 
 export function failEnvironmentScopeRequired(requiredScope: AuthEnvironmentScope) {
   return currentEnvironmentTraceId.pipe(
@@ -513,6 +529,10 @@ export const layer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.identifier);
             const session = yield* requireEnvironmentScope(AuthAccessWriteScope);
+            // A code with an access level redeems as an agent or a link, never as a device.
+            if (args.payload.access === undefined) {
+              yield* requireHumanSessionToPair("pairingCredential");
+            }
             const delegatedScopes = args.payload.access
               ? mcpClientScopes(args.payload.access)
               : (args.payload.scopes ?? AuthStandardClientScopes);
@@ -587,6 +607,7 @@ export const layer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.identifier);
             yield* requireEnvironmentScope(AuthAccessWriteScope);
+            yield* requireHumanSessionToPair("approveConnectDevice");
             const approved = yield* serverAuth.approveConnectDevice(args.payload.pairingLinkId);
             return { approved };
           },

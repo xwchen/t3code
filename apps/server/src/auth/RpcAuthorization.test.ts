@@ -354,8 +354,14 @@ it.effect("pairs a client with a linked environment only for one that may hand o
     });
     expect(asked).toBe(0);
 
+    // The code redeems there as a device, so only the app or a paired device may ask.
     const manager = yield* RpcTest.makeClient(group).pipe(
-      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthAccessWriteScope]))),
+      Effect.provide(
+        Layer.merge(
+          handlers,
+          RpcAuthorization.layer([AuthAccessWriteScope], undefined, "paired-device"),
+        ),
+      ),
     );
     expect((yield* manager[WS_METHODS.peerLinksPairClient]({ environmentId })).type).toBe(
       "unsupported",

@@ -396,7 +396,12 @@ export const HUMAN_INPUT_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.workspaceApproveLayoutCommands,
   // An imported session's thread is recorded as the user's.
   WS_METHODS.serverImportAcpRegistrySession,
+  // A linked environment mints a pairing code that redeems there as a paired device.
+  WS_METHODS.peerLinksPairClient,
 ]);
+
+export const HUMAN_INPUT_REFUSED_LOG =
+  "Refused human input from a session that is not the app or a paired device.";
 
 /** Logs the refusal once, then fails with `error`. */
 const humanInputRefused = (
@@ -404,9 +409,10 @@ const humanInputRefused = (
   principal: SessionPrincipal,
   error: EnvironmentAuthorizationError,
 ) =>
-  Effect.logWarning(
-    "Refused human input from a session that is not the app or a paired device.",
-  ).pipe(Effect.annotateLogs({ method, principal }), Effect.andThen(Effect.fail(error)));
+  Effect.logWarning(HUMAN_INPUT_REFUSED_LOG).pipe(
+    Effect.annotateLogs({ method, principal }),
+    Effect.andThen(Effect.fail(error)),
+  );
 
 /**
  * `onAuthorized` runs once after an authorized request succeeds; for a stream

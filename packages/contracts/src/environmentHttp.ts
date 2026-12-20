@@ -472,6 +472,8 @@ export interface EnvironmentSessionPrincipalShape {
   readonly scopes: ReadonlySet<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
   readonly expiresAt?: DateTime.DateTime;
+  /** Who the session speaks for; a missing value counts as automation. */
+  readonly principal?: "desktop-app" | "paired-device" | "automation";
 }
 
 export class EnvironmentAuthenticatedPrincipal extends Context.Service<

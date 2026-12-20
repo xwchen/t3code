@@ -5,17 +5,28 @@ import {
   AuthOrchestrationReadScope,
   type AuthClientMetadata,
   CommandId,
+  EnvironmentHttpApi,
+  EnvironmentId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
   ThreadId,
+  WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Etag from "effect/http/Etag";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as RpcTest from "effect/rpc/RpcTest";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -23,9 +34,57 @@ import { withCreationProvenance } from "../orchestration-v2/ThreadManagementServ
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import * as AuthHttp from "./http.ts";
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 import { RPC_REQUIRED_SCOPES } from "./RpcAuthorization.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import * as SessionStore from "./SessionStore.ts";
+
+class AuthRoutesApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
+
+/** The real auth HTTP routes, served by the test's own auth service, logging into `logs`. */
+const authRoutes = (logs: Array<string>) =>
+  Effect.gen(function* () {
+    const routes = HttpApiBuilder.layer(AuthRoutesApi).pipe(
+      Layer.provide(AuthHttp.layer),
+      Layer.provide(AuthHttp.layerAuthenticatedAuth),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(EnvironmentAuth.EnvironmentAuth, yield* EnvironmentAuth.EnvironmentAuth),
+          Layer.succeed(SessionStore.SessionStore, yield* SessionStore.SessionStore),
+        ),
+      ),
+      Layer.provideMerge(
+        HttpPlatform.layer.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
+          Layer.provideMerge(Etag.layerWeak),
+        ),
+      ),
+      Layer.merge(
+        Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
+      ),
+    );
+    return yield* Effect.acquireRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
+      (web) => Effect.promise(() => web.dispose()),
+    );
+  });
+
+const postAuth = (path: string, token: string, body: unknown) =>
+  new Request(`http://127.0.0.1${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+
+const pairClientGroup = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.peerLinksPairClient> =>
+      tag !== WS_METHODS.peerLinksPairClient,
+  ),
+);
 
 const DESKTOP_TOKEN = "desktop-bootstrap-token";
 // The same bytes travel every path; nothing on any path reads them.
@@ -34,7 +93,7 @@ const NOTE = "Local T3 server: http://127.0.0.1:3773/ws?wsTicket=example";
 const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
   Layer.provide(ManagedPolicy.layerTest()),
   Layer.provideMerge(SqlitePersistence.layerMemory),
-  Layer.provide(ServerSecretStore.layer),
+  Layer.provideMerge(ServerSecretStore.layer),
   Layer.provide(ServerEnvironment.layerIdentity),
   Layer.provide(
     Layer.effect(
@@ -266,6 +325,142 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const denials = logs.filter((line) => line.includes("Refused human input"));
         expect(denials).toHaveLength(1);
         expect(denials[0]).toContain("principal=automation");
+      }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
+    );
+
+    // The web handler runs on its own runtime and clock, so sessions start at wall-clock time.
+    it.effect("refuses a CLI token that mints a pairing code to pose as a device", () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(yield* TestClock.withLive(Clock.currentTimeMillis));
+        const logs: Array<string> = [];
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const web = yield* authRoutes(logs);
+        const requestContext = Context.make(
+          ServerSecretStore.ServerSecretStore,
+          yield* ServerSecretStore.ServerSecretStore,
+        );
+        const post = (path: string, token: string, body: unknown) =>
+          Effect.promise(() => web.handler(postAuth(path, token, body), requestContext));
+        const arrived: Array<string> = [];
+        const dispatchAs = (session: EnvironmentAuth.AuthenticatedSession) =>
+          RpcTest.makeClient(dispatchGroup).pipe(
+            Effect.provide(
+              Layer.merge(
+                dispatchGroup.toLayerHandler(
+                  ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+                  (command) =>
+                    Effect.sync(() => {
+                      arrived.push(command.commandId);
+                      return { sequence: arrived.length };
+                    }),
+                ),
+                RpcAuthorization.layer(session.scopes, undefined, session.principal),
+              ),
+            ),
+          );
+
+        // The CLI's default scopes include access:write, which the pairing route asks for.
+        const cli = yield* auth.issueSession({ label: "curl" });
+        const mint = yield* post("/api/auth/pairing-token", cli.token, {});
+        const approve = yield* post("/api/auth/connect-devices/approve", cli.token, {
+          pairingLinkId: "pairing-link",
+        });
+        // Without the refusal, the code redeems as a desktop device and its turn is the user's.
+        if (mint.ok) {
+          const { credential } = (yield* Effect.promise(() => mint.json())) as {
+            readonly credential: string;
+          };
+          const posing = yield* auth.exchangeBootstrapCredentialForAccessToken(
+            credential,
+            undefined,
+            desktopMetadata,
+          );
+          const session = yield* auth.authenticateHttpRequest(bearer(posing.access_token));
+          const client = yield* dispatchAs(session);
+          yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](message("posing")).pipe(
+            Effect.ignore,
+          );
+        }
+
+        // A paired phone still mints a code and approves a device.
+        const pairing = yield* auth.issuePairingCredential();
+        const phone = yield* auth.exchangeBootstrapCredentialForAccessToken(
+          pairing.credential,
+          undefined,
+          { deviceType: "mobile", os: "iOS" },
+        );
+        const appMint = yield* post("/api/auth/pairing-token", phone.access_token, {});
+        const appApprove = yield* post("/api/auth/connect-devices/approve", phone.access_token, {
+          pairingLinkId: "pairing-link",
+        });
+
+        expect(mint.status).toBe(403);
+        expect(approve.status).toBe(403);
+        expect(arrived).toEqual([]);
+        expect(appMint.status).toBe(200);
+        expect(appApprove.status).toBe(200);
+        const denials = logs.filter((line) => line.includes("Refused human input"));
+        expect(denials).toHaveLength(2);
+        expect(denials[0]).toContain("method=pairingCredential");
+        expect(denials[1]).toContain("method=approveConnectDevice");
+        for (const line of denials) expect(line).toContain("principal=automation");
+      }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
+    );
+
+    it.effect("refuses an automation session asking a linked environment for a device code", () =>
+      Effect.gen(function* () {
+        const logs: Array<string> = [];
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const asked: Array<string> = [];
+        const pairAs = (session: EnvironmentAuth.AuthenticatedSession) =>
+          RpcTest.makeClient(pairClientGroup).pipe(
+            Effect.provide(
+              Layer.merge(
+                pairClientGroup.toLayerHandler(WS_METHODS.peerLinksPairClient, (input) =>
+                  Effect.sync(() => {
+                    asked.push(input.environmentId);
+                    return {
+                      type: "unsupported" as const,
+                      environmentId: input.environmentId,
+                      label: "Linked Mac",
+                      urls: [],
+                      reason: "unreachable" as const,
+                    };
+                  }),
+                ),
+                RpcAuthorization.layer(session.scopes, undefined, session.principal),
+              ),
+            ),
+          );
+        const input = { environmentId: EnvironmentId.make("linked-mac") };
+
+        const cli = yield* auth.issueSession({
+          scopes: AuthAdministrativeClientScopes,
+          label: "curl",
+        });
+        const cliSession = yield* auth.authenticateHttpRequest(bearer(cli.token));
+        const cliClient = yield* pairAs(cliSession);
+        const refused = yield* cliClient[WS_METHODS.peerLinksPairClient](input).pipe(
+          Effect.flip,
+          Effect.provide(
+            Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
+          ),
+        );
+        const desktop = yield* auth.exchangeBootstrapCredentialForAccessToken(
+          DESKTOP_TOKEN,
+          undefined,
+          desktopMetadata,
+        );
+        const appClient = yield* pairAs(
+          yield* auth.authenticateHttpRequest(bearer(desktop.access_token)),
+        );
+        yield* appClient[WS_METHODS.peerLinksPairClient](input);
+
+        expect(refused).toMatchObject({ _tag: "EnvironmentAuthorizationError" });
+        expect(asked).toEqual(["linked-mac"]);
+        const denials = logs.filter((line) => line.includes("Refused human input"));
+        expect(denials).toHaveLength(1);
+        expect(denials[0]).toContain(`method=${WS_METHODS.peerLinksPairClient}`);
       }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
     );
   },
