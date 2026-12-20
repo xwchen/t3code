@@ -1296,11 +1296,11 @@ describe("Working section beta", () => {
     });
     expect(ids(listed)).toEqual(["origin", "child", "remote", "latest", "newer", "older"]);
     expect(listed.items[0]?.outline?.differences).toMatchObject({ environment: true });
-    // A settled origin still holds the group's place.
+    // A settled origin stays in its group, in place, while other members are listed.
     const settled = build({
       threads: [older, child, newer, remote, { ...origin, settledOverride: "settled" }],
     });
-    expect(ids(settled).slice(0, 4)).toEqual(["child", "remote", "newer", "older"]);
+    expect(ids(settled).slice(0, 5)).toEqual(["origin", "child", "remote", "newer", "older"]);
     // A pin keeps the whole group in Pinned.
     const pinnedGroup = build({ threads: [older, child, newer, { ...origin, pinnedAt: NOW }] });
     expect(pinnedGroup.items.map((item) => [item.thread.id, item.pinned])).toEqual([

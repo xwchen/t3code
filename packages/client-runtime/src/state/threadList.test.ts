@@ -42,4 +42,53 @@ describe("partitionThreadList", () => {
       "late",
     ]);
   });
+  it("lists a settled member inside its group in place until the whole group settles", () => {
+    const groupA = { id: "group-a", name: "Alpha" };
+    const groupB = { id: "group-b", name: "Beta" };
+    const row = (
+      id: string,
+      activeOrderKey: string,
+      extra: Partial<EnvironmentThreadShell>,
+    ): EnvironmentThreadShell => ({ ...shell(id, null), activeOrderKey, ...extra });
+    const partition = partitionThreadList({
+      threads: [
+        row("a-first", "a0", { group: groupA }),
+        row("a-done", "a1", { group: groupA, settledOverride: "settled" }),
+        row("a-last", "a2", { group: groupA }),
+        row("loose-done", "a3", { settledOverride: "settled" }),
+        row("b-done", "a4", { group: groupB, settledOverride: "settled" }),
+      ],
+      now: "2026-04-10T12:00:00.000Z",
+    });
+
+    expect(partition.activeThreads.map((thread) => thread.id)).toEqual([
+      "a-first",
+      "a-done",
+      "a-last",
+    ]);
+    expect(partition.settledThreads.map((thread) => thread.id).toSorted()).toEqual([
+      "b-done",
+      "loose-done",
+    ]);
+  });
+
+  it("lists a settled member with its pinned group", () => {
+    const group = { id: "group-a", name: "Alpha" };
+    const partition = partitionThreadList({
+      threads: [
+        {
+          ...shell("pinned", null),
+          group,
+          pinnedAt: "2026-04-10T00:00:00.000Z",
+          pinOrderKey: "a0",
+        },
+        { ...shell("done", null), group, settledOverride: "settled" },
+      ],
+      now: "2026-04-10T12:00:00.000Z",
+    });
+
+    expect(partition.pinnedThreads.map((thread) => thread.id)).toEqual(["pinned", "done"]);
+    expect(partition.activeThreads).toEqual([]);
+    expect(partition.settledThreads).toEqual([]);
+  });
 });

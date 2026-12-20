@@ -15,7 +15,7 @@ import {
   threadSearchSubject,
   type ThreadSearchShell,
 } from "./threadSearch.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import { adjacentGroupMembers, placePinnedGroups, placeSettledMembers } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
 import {
@@ -249,6 +249,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   }
 
   placePinnedGroups(pinned, active);
+  placeSettledMembers(settled, pinned, active);
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   // Project folders show flat rows, so hidden groups must not change send order.
   const activeThreads = input.sortActiveBySend
