@@ -2,6 +2,7 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthAdministrativeClientScopes,
+  AuthOrchestrationReadScope,
   type AuthClientMetadata,
   CommandId,
   MessageId,
@@ -144,9 +145,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           label: "curl",
         });
         const rawSession = yield* auth.authenticateHttpRequest(bearer(raw.token));
-        const refused = yield* (yield* wsClient(rawSession))
-          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand](message("raw"))
-          .pipe(Effect.flip);
+        const rawClient = yield* wsClient(rawSession);
+        const refused = yield* rawClient[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          message("raw"),
+        ).pipe(Effect.flip);
 
         const desktop = yield* auth.exchangeBootstrapCredentialForAccessToken(
           DESKTOP_TOKEN,
@@ -182,9 +184,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(logs.filter((line) => line.includes("Refused human input"))).toHaveLength(1);
       }).pipe(
         Effect.scoped,
-        Effect.provide(layerEnvironmentAuth),
         Effect.provide(
-          Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
+          Layer.merge(
+            layerEnvironmentAuth,
+            Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
+          ),
         ),
       );
     });
@@ -224,6 +228,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(line).toContain(`method=${ORCHESTRATION_V2_WS_METHODS.dispatchCommand}`);
         expect(line).toContain("principal=automation");
         expect(line).not.toContain("127.0.0.1");
+      }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
+    );
+
+    it.effect("keeps a read-only session's scope error and still logs the refusal once", () =>
+      Effect.gen(function* () {
+        const logs: Array<string> = [];
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const raw = yield* auth.issueSession({
+          scopes: [AuthOrchestrationReadScope],
+          label: "read-only-cli",
+        });
+        const session = yield* auth.authenticateHttpRequest(bearer(raw.token));
+        const client = yield* RpcTest.makeClient(dispatchGroup).pipe(
+          Effect.provide(
+            Layer.merge(
+              dispatchGroup.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, () =>
+                Effect.succeed({ sequence: 1 }),
+              ),
+              RpcAuthorization.layer(session.scopes, undefined, session.principal),
+            ),
+          ),
+        );
+        const refused = yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          message("read-only"),
+        ).pipe(
+          Effect.flip,
+          Effect.provide(
+            Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
+          ),
+        );
+
+        expect(refused).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          message: expect.stringContaining("missing required scope"),
+        });
+        const denials = logs.filter((line) => line.includes("Refused human input"));
+        expect(denials).toHaveLength(1);
+        expect(denials[0]).toContain("principal=automation");
       }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
     );
   },

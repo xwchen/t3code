@@ -398,20 +398,15 @@ export const HUMAN_INPUT_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.serverImportAcpRegistrySession,
 ]);
 
-const humanInputRefused = (method: string, principal: SessionPrincipal) =>
+/** Logs the refusal once, then fails with `error`. */
+const humanInputRefused = (
+  method: string,
+  principal: SessionPrincipal,
+  error: EnvironmentAuthorizationError,
+) =>
   Effect.logWarning(
     "Refused human input from a session that is not the app or a paired device.",
-  ).pipe(
-    Effect.annotateLogs({ method, principal }),
-    Effect.andThen(
-      Effect.fail(
-        new EnvironmentAuthorizationError({
-          message: "Only the T3 Code app or a paired device can send a person's input.",
-          requiredScope: requiredScopeForRpcMethod(method),
-        }),
-      ),
-    ),
-  );
+  ).pipe(Effect.annotateLogs({ method, principal }), Effect.andThen(Effect.fail(error)));
 
 /**
  * `onAuthorized` runs once after an authorized request succeeds; for a stream
@@ -427,13 +422,24 @@ export const layer = (
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
     const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
-    if (requiredScope !== undefined) return Effect.fail(rpcAuthorizationError(requiredScope));
-    if (
+    const refusesHumanInput =
       HUMAN_INPUT_RPC_METHODS.has(rpc._tag) &&
       principal !== "desktop-app" &&
-      principal !== "paired-device"
-    ) {
-      return humanInputRefused(rpc._tag, principal);
+      principal !== "paired-device";
+    if (requiredScope !== undefined) {
+      const error = rpcAuthorizationError(requiredScope);
+      // A read-only CLI session keeps its scope error, and the refusal is still logged.
+      return refusesHumanInput ? humanInputRefused(rpc._tag, principal, error) : Effect.fail(error);
+    }
+    if (refusesHumanInput) {
+      return humanInputRefused(
+        rpc._tag,
+        principal,
+        new EnvironmentAuthorizationError({
+          message: "Only the T3 Code app or a paired device can send a person's input.",
+          requiredScope: requiredScopeForRpcMethod(rpc._tag),
+        }),
+      );
     }
     return onAuthorized === undefined
       ? effect
