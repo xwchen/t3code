@@ -2,6 +2,7 @@
 import {
   threadGroupRows,
   groupRowsEqual,
+  placeSettledMembers,
   type ThreadGroupRow,
   adjacentGroupMembers,
   threadGroupIcons,
@@ -455,6 +456,7 @@ export { resolveThreadListStatus, resolveThreadListRowStatus };
 export function getThreadListOrderedSection(input: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly section: "pinned" | "active";
+  readonly includeSettledGroupMembers?: boolean;
   readonly pendingOrder?: PendingThreadOrder | null;
   readonly now: string;
   readonly delegatedUnderParent?: ReadonlySet<string>;
@@ -464,16 +466,29 @@ export function getThreadListOrderedSection(input: {
   const visible = filterVisibleThreadListThreads(input.threads, {
     delegatedUnderParent: input.delegatedUnderParent,
   });
-  const threads = visible.filter((thread) => {
-    const snoozed = effectiveSnoozed(thread, { now: input.now });
-    const settled =
-      thread.settledOverride === "settled" &&
-      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
-    return (
-      resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) ===
-      input.section
-    );
-  });
+  const pinned: EnvironmentThreadShell[] = [];
+  const active: EnvironmentThreadShell[] = [];
+  const settledMembers: EnvironmentThreadShell[] = [];
+  for (const thread of visible) {
+    const section = resolveThreadListSection({
+      snoozed: effectiveSnoozed(thread, { now: input.now }),
+      settled:
+        thread.settledOverride === "settled" &&
+        !queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`),
+      pinned: thread.pinnedAt != null,
+    });
+    if (section === "pinned") pinned.push(thread);
+    else if (section === "active") active.push(thread);
+    else if (
+      section === "settled" &&
+      thread.group &&
+      input.section === "active" &&
+      input.includeSettledGroupMembers !== false
+    )
+      settledMembers.push(thread);
+  }
+  if (settledMembers.length > 0) placeSettledMembers(settledMembers, pinned, active);
+  const threads = input.section === "active" ? active : pinned;
   const ordered =
     input.section === "pinned"
       ? sortPinnedThreadsByOrderKey(threads)

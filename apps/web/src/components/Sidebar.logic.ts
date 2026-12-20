@@ -554,37 +554,37 @@ function orderKeysWithin(
   return keys;
 }
 
-/**
- * The members of a group that a group move or pin writes keys for. A settled member listed in its
- * live group takes none: the server refuses an order key for it and a pin key would reopen it.
- * In Pinned, unpinned members follow the pinned ones and hold no place of their own.
- */
+/** Active group moves place every member. A pin reopens a Done row, so group pins skip it. */
 export function sidebarKeyedGroupMembers<
   T extends { readonly settledOverride?: string | null; readonly pinnedAt?: unknown },
->(members: readonly T[], section: "pinned" | "active"): T[] {
-  return members.filter(
-    (member) =>
-      member.settledOverride !== "settled" && (section !== "pinned" || member.pinnedAt != null),
+>(members: readonly T[], action: "pinned" | "active" | "pin"): readonly T[] {
+  if (action === "active") return members;
+  return members.filter((member) =>
+    action === "pin" ? member.settledOverride !== "settled" : member.pinnedAt != null,
   );
 }
 
-/**
- * Rows a drop may write keys for: draggable rows on an environment the user can operate, less
- * settled members of live groups. The dragged row stays, because a drop un-settles it first.
- */
 export function sidebarWritableKeys<
-  T extends { readonly environmentId: EnvironmentId; readonly settledOverride?: string | null },
->(input: {
-  readonly draggableThreadKeys: Iterable<string>;
-  readonly threadByKey: ReadonlyMap<string, T>;
-  readonly operableEnvironments: ReadonlySet<EnvironmentId>;
-  readonly draggedKey: string | undefined;
-}): Set<string> {
+  T extends Pick<SidebarThreadSummary, "environmentId" | "settledOverride" | "group">,
+>(
+  input: {
+    readonly draggableThreadKeys: Iterable<string>;
+    readonly threadByKey: ReadonlyMap<string, T>;
+    readonly operableEnvironments: ReadonlySet<EnvironmentId>;
+    readonly draggedKey: string | undefined;
+  },
+  section: "pinned" | "active",
+): Set<string> {
   const writable = new Set<string>();
   for (const key of input.draggableThreadKeys) {
     const thread = input.threadByKey.get(key);
     if (!thread || !input.operableEnvironments.has(thread.environmentId)) continue;
-    if (thread.settledOverride === "settled" && key !== input.draggedKey) continue;
+    if (
+      thread.settledOverride === "settled" &&
+      key !== input.draggedKey &&
+      !(section === "active" && thread.group)
+    )
+      continue;
     writable.add(key);
   }
   return writable;
@@ -802,6 +802,8 @@ export function applySidebarThreadDrop<
     | "pinnedAt"
     | "pinOrderKey"
     | "activeOrderKey"
+    | "activeOrderAt"
+    | "group"
     | "snoozedAt"
     | "snoozedUntil"
     | "settledAt"
@@ -816,7 +818,8 @@ export function applySidebarThreadDrop<
       ...awake,
       pinnedAt: null,
       pinOrderKey: null,
-      activeOrderKey: null,
+      activeOrderKey: thread.group ? thread.activeOrderKey : null,
+      activeOrderAt: thread.group ? thread.activeOrderAt : null,
       settledOverride: "settled",
       settledAt: wasSettled ? (thread.settledAt ?? now) : now,
       unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,

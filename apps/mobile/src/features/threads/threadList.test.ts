@@ -919,6 +919,36 @@ describe("pending mobile thread moves", () => {
     expect(layout(saved, null)).toEqual(["B", "A", "C"]);
   });
 
+  it.each([
+    ["A", ["Done", "A", "H"]],
+    ["Done", ["H", "A", "Done"]],
+  ] as const)("persists Move down from %s in a mixed group", (id, expected) => {
+    const rows = ["A", "Done", "H"].map((name, index) =>
+      makeThread({
+        id: ThreadId.make(name),
+        title: name,
+        modelSelection: makeRawThreadShell({}).modelSelection,
+        group: { id: name === "H" ? "h" : "g", name: name === "H" ? "H" : "G" },
+        createdAt: `2026-06-01T0${1 + index}:00:00.000Z`,
+        activeOrderKey: name === "H" ? "m" : null,
+        settledOverride: name === "Done" ? "settled" : null,
+      }),
+    );
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    const assignments = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    })(`${environmentId}:${id}`, "down");
+    expect(assignments).not.toBeNull();
+    const saved = rows.map((row) => {
+      const write = assignments!.find((a) => a.id === `${environmentId}:${row.id}`);
+      return write ? { ...row, activeOrderKey: write.orderKey, activeOrderAt: NOW } : row;
+    });
+    expect(layout(saved, null)).toEqual(expected);
+  });
+
   it("moves an active group member down past a later member, then lists new members below", () => {
     const group = { id: "g", name: "Group" };
     const modelSelection = makeRawThreadShell({}).modelSelection;

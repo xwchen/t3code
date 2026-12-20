@@ -5349,7 +5349,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (
       command.type === "thread.active.reorder" &&
-      (thread.pinnedAt != null || thread.settledOverride === "settled")
+      (thread.pinnedAt != null || (thread.settledOverride === "settled" && thread.group == null))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,

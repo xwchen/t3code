@@ -40,6 +40,7 @@ import {
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  activeSortKeys,
   activeThreadSortKey,
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
@@ -748,6 +749,69 @@ describe("Working shelf (beta)", () => {
         ).toEqual(["Project web on Machine local", "Project web on Machine remote"]);
       });
 
+      it.each([
+        ["heading:G", "heading:H", ["h1", "g1", "g2"]],
+        ["g1", "g2", ["g2", "g1", "h1"]],
+      ] as const)("persists a drop of %s beside %s with a Done sibling", (drag, over, expected) => {
+        const threads = ["g1", "g2", "h1"].map((id, index) => ({
+          id,
+          environmentId: localEnvironmentId,
+          createdAt: `2026-04-10T0${index}:00:00.000Z`,
+          group: { id: id === "h1" ? "H" : "G", name: id === "h1" ? "H" : "G" },
+          settledOverride: id === "g2" ? ("settled" as const) : null,
+          activeOrderKey:
+            id === "h1"
+              ? "m"
+              : id === "g2"
+                ? activeThreadSortKey({ createdAt: "2026-04-09T23:00:00Z" })
+                : null,
+          pinnedAt: null,
+        }));
+        const target = resolveSidebarDropTarget(grouped.slice(0, 7), drag, over)!;
+        const reorderableKeys = sidebarWritableKeys(
+          {
+            threadByKey: new Map(threads.map((row) => [row.id, row])),
+            draggableThreadKeys: threads.map((row) => row.id),
+            operableEnvironments: new Set([localEnvironmentId]),
+            draggedKey: drag,
+          },
+          "active",
+        );
+        const keys = new Map([...activeSortKeys(threads)].map(([row, key]) => [row.id, key]));
+        const members = threads.filter((row) => row.group.id === "G");
+        let assignments;
+        if (drag === "heading:G") {
+          assignments = planSidebarGroupMove({
+            members: sidebarKeyedGroupMembers(members, "active").map((row) => row.id),
+            target,
+            keysById: keys,
+            reorderableKeys,
+          });
+        } else {
+          const plan = planSidebarThreadDrop({
+            activeKey: drag,
+            activeSection: "active",
+            target,
+            reorderableKeys,
+            activeOrder: threads.map((row) => row.id),
+            activeKeysById: keys,
+            pinnedOrder: [],
+            pinnedKeysById: new Map(),
+          });
+          assignments = plan.kind === "move-active" ? plan.assignments : null;
+        }
+        expect(assignments).not.toBeNull();
+        const saved = threads.map((row) => {
+          const write = assignments?.find((a) => a.id === row.id);
+          return write
+            ? { ...row, activeOrderKey: write.orderKey, activeOrderAt: "2026-04-11T00:00:00Z" }
+            : row;
+        });
+        expect(
+          adjacentGroupMembers(sortActiveThreadsByOrderKey(saved), true).map((row) => row.id),
+        ).toEqual(expected);
+      });
+
       it("moves a group as one block, past another group and never into it", () => {
         expect(resolveSidebarDropTarget(grouped, "heading:G", "s1")).toBeNull();
         expect(resolveSidebarDropTarget(grouped, "heading:G", "b")).toBeNull();
@@ -1151,6 +1215,7 @@ describe("applySidebarThreadDrop", () => {
     ]);
 
     const settled = applySidebarThreadDrop(a1, "settled", "2026-06-06T09:00:00.000Z");
+    expect(settled.activeOrderKey).toBe(a1.activeOrderKey);
     expect(
       sortActiveThreadsByOrderKey([b1, a2], undefined, [settled, b1, a2]).map(
         (thread) => thread.id,
@@ -1164,27 +1229,31 @@ describe("settled members listed in a live group", () => {
   const row = (id: string, settled: boolean, pinned = false) => ({
     id,
     environmentId,
+    group: { id: "g", name: "Group" },
     settledOverride: settled ? ("settled" as const) : null,
     pinnedAt: pinned ? "2026-04-10T00:00:00.000Z" : null,
   });
   const members = [row("pinned", false, true), row("open", false), row("done", true)];
 
-  it("leaves them out of a group move and a group pin", () => {
-    expect(sidebarKeyedGroupMembers(members, "active").map(({ id }) => id)).toEqual([
+  it("leaves them out of a group pin and pinned reorder", () => {
+    expect(sidebarKeyedGroupMembers(members, "pin").map(({ id }) => id)).toEqual([
       "pinned",
       "open",
     ]);
     expect(sidebarKeyedGroupMembers(members, "pinned").map(({ id }) => id)).toEqual(["pinned"]);
   });
 
-  it("writes no key for them unless the row is the one being dragged", () => {
+  it("writes no pin key for them unless the row is the one being dragged", () => {
     const writable = (draggedKey: string | undefined) =>
-      sidebarWritableKeys({
-        draggableThreadKeys: members.map(({ id }) => id),
-        threadByKey: new Map(members.map((member) => [member.id, member])),
-        operableEnvironments: new Set([environmentId]),
-        draggedKey,
-      });
+      sidebarWritableKeys(
+        {
+          draggableThreadKeys: members.map(({ id }) => id),
+          threadByKey: new Map(members.map((member) => [member.id, member])),
+          operableEnvironments: new Set([environmentId]),
+          draggedKey,
+        },
+        "pinned",
+      );
     expect([...writable("open")]).toEqual(["pinned", "open"]);
     expect([...writable("done")]).toEqual(["pinned", "open", "done"]);
   });

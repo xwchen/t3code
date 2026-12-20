@@ -899,9 +899,9 @@ export function useThreadListActions(): {
     })(scopedThreadKey(thread.environmentId, thread.id), direction);
     if (assignments === null) return false;
     const lifecycle = threadDropLifecycle(thread, section, new Date().toISOString());
-    const crossSection = !ordered.some(
-      (row) => row.id === thread.id && row.environmentId === thread.environmentId,
-    );
+    const changesLifecycle =
+      (typeof direction === "object" && lifecycle.unsettle) ||
+      !ordered.some((row) => row.id === thread.id && row.environmentId === thread.environmentId);
     const shellByKey = new Map(
       shells.map((shell) => [scopedThreadKey(shell.environmentId, shell.id), shell]),
     );
@@ -912,7 +912,7 @@ export function useThreadListActions(): {
     }
     selectionHaptic();
     appAtomRegistry.set(threadDropBusyAtom, true);
-    const pending = crossSection
+    const pending = changesLifecycle
       ? null
       : beginPendingThreadOrder(
           createPendingThreadOrder({
@@ -925,7 +925,7 @@ export function useThreadListActions(): {
         );
     const reorder = section === "pinned" ? reorderPinnedMutation : reorderActiveMutation;
     const moved = await (async () => {
-      if (crossSection) {
+      if (changesLifecycle) {
         if (section === "pinned") {
           const orderKey = assignments.find(
             ({ id }) => id === scopedThreadKey(thread.environmentId, thread.id),
@@ -950,7 +950,7 @@ export function useThreadListActions(): {
       }
       for (const assignment of assignments) {
         if (
-          crossSection &&
+          changesLifecycle &&
           section === "pinned" &&
           thread.pinnedAt == null &&
           assignment.id === scopedThreadKey(thread.environmentId, thread.id)

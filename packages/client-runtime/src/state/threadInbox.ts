@@ -108,7 +108,11 @@ export function inboxActiveOrder<T extends InboxThreadInput>(
 ): ActiveOrder<T> {
   return {
     key: (thread) => inboxThreadSortKey(thread, observedReturnAt?.(thread)),
-    arrangedKey: arrangedInboxKey,
+    // A grouped row keeps its hand-placed key even when it predates order timestamps.
+    arrangedKey: (thread, since) =>
+      thread.activeOrderAt == null
+        ? (thread.activeOrderKey ?? null)
+        : arrangedInboxKey(thread, since),
     originAt: inboxOriginAt,
   };
 }

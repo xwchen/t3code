@@ -466,7 +466,7 @@ function deriveSidebarReorderKeys(input: {
     return {
       pinnedKeysById: EMPTY_ORDER_KEYS,
       activeKeysById: EMPTY_ORDER_KEYS,
-      reorderableKeys: EMPTY_REORDERABLE_KEYS,
+      writableKeys: { pinned: EMPTY_REORDERABLE_KEYS, active: EMPTY_REORDERABLE_KEYS },
     };
   }
   const pinnedKeysById = new Map(
@@ -482,7 +482,14 @@ function deriveSidebarReorderKeys(input: {
   )) {
     activeKeysById.set(threadShellKey(thread), key);
   }
-  return { pinnedKeysById, activeKeysById, reorderableKeys: sidebarWritableKeys(input) };
+  return {
+    pinnedKeysById,
+    activeKeysById,
+    writableKeys: {
+      pinned: sidebarWritableKeys(input, "pinned"),
+      active: sidebarWritableKeys(input, "active"),
+    },
+  };
 }
 
 function scrollSidebarToTop(content: HTMLElement | null) {
@@ -1536,7 +1543,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
     outline.section === "pinned"
       ? (pinnedThreadsByGroup.get(outline.group.id) ?? EMPTY_THREADS)
-      : sidebarKeyedGroupMembers(outline.members, "active");
+      : sidebarKeyedGroupMembers(outline.members, "pin");
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
@@ -2625,7 +2632,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),
     AuthOrchestrationOperateScope,
   );
-  const { pinnedKeysById, activeKeysById, reorderableKeys } = deriveSidebarReorderKeys({
+  const { pinnedKeysById, activeKeysById, writableKeys } = deriveSidebarReorderKeys({
     enabled: dragState !== null,
     threads: listedThreads,
     activeThreads,
@@ -2643,6 +2650,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const planDrop = (activeKey: string, overId: string) => {
     const target = resolveSidebarDropTarget(sidebarListItems, activeKey, overId);
     if (target === null) return null;
+    const reorderableKeys = target.section === "active" ? writableKeys.active : writableKeys.pinned;
     const outline = groupOutlines.get(activeKey);
     if (outline) {
       const pinned = target.section === "pinned";
@@ -2656,7 +2664,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         keysById: pinned ? pinnedKeysById : activeKeysById,
         reorderableKeys,
       });
-      const thread = members[0];
+      const thread = members.find((member) => member.settledOverride !== "settled");
       if (!assignments || !thread) return null;
       return {
         target,

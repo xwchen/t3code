@@ -732,6 +732,7 @@ export interface ActiveShellIndexEntry extends Pick<
   | "pinOrderKey"
   | "snoozedUntil"
 > {
+  readonly group?: { readonly id: string } | null | undefined;
   /** False only when no run, request, work item, or watch can make the shell live. */
   readonly mayBeLive: boolean;
   /** Whether it delegated a task to a linked environment, whose clients nest that task under it. */
@@ -13635,10 +13636,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE ${sql.literal(REMOTE_DELEGATED_TASK_CONDITION)}
           ) AS has_remote_tasks
         FROM orchestration_v2_projection_threads t
+          INDEXED BY orchestration_v2_projection_threads_active_shell_idx
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL
         ORDER BY t.updated_at ASC, t.thread_id ASC
       `;
+      // Each scan reads its covering index. Joining by thread id can scan the group index once per shell.
+      const grouped = yield* sql<{ readonly thread_id: string; readonly group_id: string }>`
+        SELECT t.thread_id, ${indexedField("$.group.id")} AS group_id
+        FROM orchestration_v2_projection_threads t INDEXED BY orchestration_v2_projection_threads_active_group_idx
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND ${indexedField("$.group.id")} IS NOT NULL
+      `;
+      const groups = new Map(grouped.map((row) => [row.thread_id, { id: row.group_id }]));
       return rows.map((row): ActiveShellIndexEntry => ({
         id: ThreadId.make(row.thread_id),
         projectId: ProjectId.make(row.project_id),
@@ -13662,8 +13671,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
+        group: groups.get(row.thread_id) ?? null,
       }));
-    }, Effect.mapError(shellSnapshotReadError));
+    });
 
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
       projectId?: ProjectId,
@@ -13890,7 +13900,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
-      listActiveShellIndex: readOnReader(listActiveShellIndex),
+      listActiveShellIndex: readOnReader(() =>
+        sql.withTransaction(listActiveShellIndex()).pipe(Effect.mapError(shellSnapshotReadError)),
+      ),
       listActiveThreads: readOnReader(listActiveThreads),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),

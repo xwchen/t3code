@@ -67,6 +67,7 @@ import {
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
+import { loadSubscriberShellSnapshot } from "./ShellStream.ts";
 import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
@@ -17147,6 +17148,45 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isFalse(selExpandedIds.has(String(selSubstantive.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSignoff.itemId)));
       }),
+  );
+
+  it.effect("reads an older Done member of a live group in the indexed subscriber snapshot", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const old = DateTime.subtract(now, { days: 10 });
+      const projectId = ProjectId.make("snapshot-groups");
+      const create = (id: string, settledAt: DateTime.Utc | null, groupId?: string) =>
+        store.apply(
+          threadCreatedEvent(
+            id,
+            makeThread(ThreadId.make(id), old, {
+              projectId,
+              group: groupId ? { id: groupId, name: groupId } : null,
+              settledOverride: settledAt === null ? null : "settled",
+              settledAt,
+            }),
+          ),
+        );
+      for (let i = 0; i < 25; i++) yield* create(`recent-done-${i}`, now);
+      yield* create("live-open", null, "live");
+      yield* create("live-old", old, "live");
+      yield* create("closed-old", old, "closed");
+
+      const { snapshot } = yield* loadSubscriberShellSnapshot({
+        sql: yield* SqlClient.SqlClient,
+        listShellIndex: store.listActiveShellIndex(),
+        readThreads: (threadIds) =>
+          store.readShellSnapshot({ location: "active", ...(threadIds ? { threadIds } : {}) }),
+        listProjects: Effect.succeed([]),
+        latestSequence: Effect.succeed(7),
+        options: { omitIdleSubagents: true, omitOlderSettled: true },
+      });
+      const ids = snapshot.threads.map((thread) => thread.id);
+      assert.include(ids, ThreadId.make("live-old"));
+      assert.notInclude(ids, ThreadId.make("closed-old"));
+      assert.include(ids, ThreadId.make("live-open"));
+    }),
   );
 
   it.effect(

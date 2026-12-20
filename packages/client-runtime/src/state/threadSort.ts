@@ -525,19 +525,20 @@ export function activeSortKeys<T extends ActiveOrderRow>(
   context: readonly T[] = threads,
 ): Map<T, string> {
   // A first thread's return before its group formed supersedes a move saved before that return.
-  const placedAt = (thread: T, formedAt?: number) =>
-    Math.max(
-      activeThreadAnchorTimestampMs(thread),
-      formedAt === undefined ? 0 : (order.originAt?.(thread, formedAt) ?? 0),
-    );
+  const originAt = (thread: T, formedAt?: number) =>
+    formedAt === undefined ? 0 : (order.originAt?.(thread, formedAt) ?? 0);
+  // Reopen dates place unarranged groups. A grouped row that kept its key keeps the move.
   const arranged = (thread: T, formedAt?: number) =>
-    order.arrangedKey(thread, placedAt(thread, formedAt));
+    order.arrangedKey(
+      thread,
+      Math.max(toSortableTimestamp(thread.createdAt) ?? 0, originAt(thread, formedAt)),
+    );
   const memberKeys = groupMemberKeys(
     threads,
     context,
     arranged,
     (thread, formedAt) =>
-      arranged(thread, formedAt) ?? activeOrderKeyAt(placedAt(thread, formedAt)),
+      activeOrderKeyAt(Math.max(activeThreadAnchorTimestampMs(thread), originAt(thread, formedAt))),
     // A key saved without a time came from before stamps; treat it as older than every member.
     (thread) => toSortableTimestamp(thread.activeOrderAt ?? undefined) ?? -Infinity,
   );

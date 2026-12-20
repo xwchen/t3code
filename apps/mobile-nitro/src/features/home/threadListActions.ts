@@ -820,9 +820,9 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
   })(threadKey(thread), direction);
   if (assignments === null) return false;
   const lifecycle = threadDropLifecycle(thread, section, nowIso);
-  const crossSection = !ordered.some(
-    (row) => row.id === thread.id && row.environmentId === thread.environmentId,
-  );
+  const changesLifecycle =
+    (typeof direction === "object" && lifecycle.unsettle) ||
+    !ordered.some((row) => row.id === thread.id && row.environmentId === thread.environmentId);
   const shellByKey = new Map(shells.map((shell) => [threadKey(shell), shell]));
   for (const assignment of assignments) {
     const target = shellByKey.get(assignment.id);
@@ -830,7 +830,7 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
   }
   impactHaptic();
   appAtomRegistry.set(threadDropBusyAtom, true);
-  const pending = crossSection
+  const pending = changesLifecycle
     ? null
     : beginPendingThreadOrder(
         createPendingThreadOrder({
@@ -842,7 +842,7 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
         }),
       );
   const moved = await (async () => {
-    if (crossSection) {
+    if (changesLifecycle) {
       const key = threadKey(thread);
       if (section === "pinned") {
         const orderKey = assignments.find(({ id }) => id === key)?.orderKey;
@@ -869,7 +869,7 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
         if (lifecycle.unsnooze && !(await unsnoozeThread(thread))) return false;
       }
     }
-    const skipSelfPinned = crossSection && section === "pinned" && thread.pinnedAt == null;
+    const skipSelfPinned = changesLifecycle && section === "pinned" && thread.pinnedAt == null;
     const filtered = skipSelfPinned
       ? assignments.filter(({ id }) => id !== threadKey(thread))
       : assignments;

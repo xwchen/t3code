@@ -3508,6 +3508,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       // A settled group member keeps the place it was dragged to, so it stays put in its group.
       assert.equal(autoSettledProjection.thread.activeOrderKey, "a0");
       yield* orchestrator.dispatch({
+        type: "thread.active.reorder",
+        commandId: CommandId.make("lifecycle-reorder-done-member"),
+        threadId,
+        orderKey: "a1",
+      });
+      const movedDone = shellOf(yield* orchestrator.getShellSnapshot());
+      assert.equal(movedDone.activeOrderKey, "a1");
+      assert.equal(movedDone.settledOverride, "settled");
+      assert.deepEqual(movedDone.settledAt, autoSettledProjection.thread.settledAt);
+      yield* orchestrator.dispatch({
         type: "thread.unsettle",
         commandId: CommandId.make("runtime-layer-lifecycle-auto-unsettle"),
         threadId,

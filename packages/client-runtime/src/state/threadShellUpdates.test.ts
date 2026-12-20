@@ -1,27 +1,33 @@
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
+import { presentThreadShell } from "./models.ts";
+import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { partitionThreadList } from "./threadList.ts";
-import { settle } from "./threadShellUpdates.ts";
+import { settle, unsettle } from "./threadShellUpdates.ts";
 
 const NOW = DateTime.makeUnsafe("2026-04-10T12:00:00.000Z");
 
 function shell(overrides: Partial<OrchestrationV2ThreadShell>): OrchestrationV2ThreadShell {
-  return {
-    status: "completed",
-    pendingRuntimeRequest: null,
-    settledOverride: null,
-    settledAt: null,
-    unsettledAt: null,
-    activeOrderKey: "a0",
-    activeOrderAt: NOW,
-    pinnedAt: null,
-    pinOrderKey: null,
-    snoozedAt: null,
-    snoozedUntil: null,
-    ...overrides,
-  } as OrchestrationV2ThreadShell;
+  return { ...v2ThreadShell, activeOrderKey: "a0", activeOrderAt: NOW, ...overrides };
+}
+
+function member(id: string, hour: number, activeOrderKey: string) {
+  return shell({
+    id: ThreadId.make(id),
+    group: { id: "g", name: "G" },
+    activeOrderKey,
+    createdAt: DateTime.makeUnsafe(`2026-04-10T0${hour}:00:00.000Z`),
+  });
+}
+
+function activeIds(rows: OrchestrationV2ThreadShell[], workingShelfEnabled: boolean) {
+  return partitionThreadList({
+    threads: rows.map((row) => presentThreadShell(EnvironmentId.make("env-a"), row)),
+    now: DateTime.formatIso(NOW),
+    workingShelfEnabled,
+  }).activeThreads.map((row) => row.id);
 }
 
 describe("settle", () => {
@@ -36,27 +42,32 @@ describe("settle", () => {
   });
 
   it("keeps a hand-placed group in order when its last member settles", () => {
-    const group = { id: "group-a", name: "Alpha" };
-    const member = (id: string, activeOrderKey: string, createdAt: string) =>
-      shell({
-        id: id as OrchestrationV2ThreadShell["id"],
-        group,
-        activeOrderKey,
-        createdAt: `2026-04-10T0${createdAt}:00:00.000Z`,
-      } as Partial<OrchestrationV2ThreadShell>);
-    // C was created first and dragged last, so only its key places it after B.
-    const [a, b, c] = [member("a", "a0", "2"), member("b", "a1", "3"), member("c", "a2", "1")];
-    const partition = partitionThreadList({
-      threads: [a, b, settle(c, NOW, true)].map((thread) => ({
-        ...thread,
-        environmentId: "env-a" as OrchestrationV2ThreadShell["environmentId"],
-        projectId: "project-a" as OrchestrationV2ThreadShell["projectId"],
-        updatedAt: "2026-04-10T00:00:00.000Z",
-        archivedAt: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: thread.id },
-      })) as unknown as Parameters<typeof partitionThreadList>[0]["threads"],
-      now: "2026-04-10T12:00:00.000Z",
-    });
-    expect(partition.activeThreads.map((thread) => thread.id)).toEqual(["a", "b", "c"]);
+    const [a, b, c] = [member("a", 2, "a0"), member("b", 3, "a1"), member("c", 1, "a2")];
+    expect(activeIds([a, b, settle(c, NOW, true)], false)).toEqual(["a", "b", "c"]);
+  });
+
+  it("keeps the dragged member and group positions on reopen with either Working setting", () => {
+    const a = member("A", 1, "m");
+    const b = member("B", 2, "t");
+    const c = member("C", 3, "p");
+    const other = { ...member("H", 4, "f"), group: { id: "h", name: "H" } };
+    const done = (row: OrchestrationV2ThreadShell) => settle(row, NOW, true);
+    const reopen = (row: OrchestrationV2ThreadShell) =>
+      unsettle({ reason: "user" })(row, DateTime.add(NOW, { hours: 1 }), true);
+    for (const working of [false, true]) {
+      expect(activeIds([a, done(b), c, other], working)).toEqual(["H", "A", "C", "B"]);
+      for (const activeOrderAt of [NOW, null]) {
+        const reopened = reopen(done({ ...b, activeOrderAt }));
+        expect(activeIds([a, reopened, c, other], working)).toEqual(["H", "A", "C", "B"]);
+      }
+      const closed = [done(a), done(b), done(c), other];
+      expect(activeIds(closed, working)).toEqual(["H"]);
+      expect(activeIds([reopen(closed[0]!), ...closed.slice(1)], working)).toEqual([
+        "H",
+        "A",
+        "C",
+        "B",
+      ]);
+    }
   });
 });
