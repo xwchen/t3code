@@ -228,16 +228,12 @@ const connectDeviceApproveCommand = Command.make("approve", {
           flags.code,
         );
         // Two waiting devices that share a code are ambiguous; approve neither.
+        // Approved in-process, as `t3 auth pairing create` mints: the server refuses device
+        // approval from the CLI's own session, which counts as automation.
         const approved =
           pairingLinkId !== undefined &&
           others.length === 0 &&
-          (yield* changeAccess({
-            viaServer: (client) =>
-              client.auth
-                .approveConnectDevice({ headers: {}, payload: { pairingLinkId } })
-                .pipe(Effect.map((result) => result.approved)),
-            locally: environmentAuth.approveConnectDevice(pairingLinkId),
-          }));
+          (yield* environmentAuth.approveConnectDevice(pairingLinkId));
         yield* Console.log(
           approved
             ? `Approved ${flags.code}. The device connects on its next try.\n`

@@ -23,7 +23,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { runCliWith } from "../binCli.ts";
+import * as ServerConfig from "../config.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
@@ -674,6 +676,73 @@ describe("auth session revoke", () => {
           listed.map((session) => session.sessionId),
           outcome === "revoked locally" ? [] : [issued.sessionId],
         );
+      }).pipe(Effect.scoped),
+    ),
+  );
+});
+
+describe("auth connect-device approve", () => {
+  it.effect("approves a waiting device in-process while the server runs", () =>
+    provideCliTestLayers(
+      Effect.gen(function* () {
+        const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cli-approve-test-"));
+        const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+        // The same database the CLI opens for this base directory.
+        const withAuth = <A, E>(
+          use: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
+        ) =>
+          Effect.flatMap(EnvironmentAuth.EnvironmentAuth, use).pipe(
+            Effect.provide(
+              EnvironmentAuth.layerRuntime.pipe(
+                Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+              ),
+            ),
+          );
+        const code = yield* withAuth((auth) =>
+          Effect.gen(function* () {
+            yield* auth.issueConnectCredential({
+              proofKeyThumbprint: "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE",
+              requireApproval: true,
+            });
+            const links = yield* auth.listPairingLinks();
+            return links.find((link) => link.connectDeviceRequest)!.connectDeviceRequest!
+              .verificationCode;
+          }),
+        );
+        // A running server holds the lock and refuses device approval from the CLI's session.
+        const port = yield* (yield* NetService.NetService).reserveLoopbackPort("127.0.0.1");
+        yield* persistServerRuntimeState({
+          path: statePath,
+          state: {
+            ...baseState,
+            pid: process.pid,
+            ownerId: "test-owner",
+            port,
+            origin: `http://127.0.0.1:${port}`,
+          },
+        });
+        yield* ServerOwnership.acquireServerOwnership(statePath).pipe(
+          Effect.provide(ProcessRunner.layer),
+        );
+        const requests: Array<string> = [];
+        const fetch: typeof globalThis.fetch = async (input) => {
+          requests.push(new URL(String(input)).pathname);
+          return Response.json({ code: "insufficient_scope" }, { status: 403 });
+        };
+
+        const output = yield* captureStdout(
+          runCli(["auth", "connect-device", "approve", "--base-dir", baseDir, code]).pipe(
+            Effect.provideService(FetchHttpClient.Fetch, fetch),
+          ),
+        );
+        const after = yield* withAuth((auth) =>
+          Effect.all({ links: auth.listPairingLinks(), trusted: auth.listConnectDevices() }),
+        );
+
+        assert.include(output, `Approved ${code}.`);
+        assert.deepEqual(requests, []);
+        assert.isFalse(after.links.some((link) => link.connectDeviceRequest !== undefined));
+        assert.lengthOf(after.trusted, 1);
       }).pipe(Effect.scoped),
     ),
   );

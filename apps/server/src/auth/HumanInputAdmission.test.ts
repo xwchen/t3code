@@ -60,9 +60,7 @@ const authRoutes = (logs: Array<string>) =>
           Layer.provideMerge(Etag.layerWeak),
         ),
       ),
-      Layer.merge(
-        Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
-      ),
+      Layer.merge(logInto(logs)),
     );
     return yield* Effect.acquireRelease(
       Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
@@ -126,6 +124,30 @@ const dispatchGroup = WsRpcGroup.omit(
   ),
 );
 
+const logInto = (logs: Array<string>) =>
+  Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]);
+const refusals = (logs: ReadonlyArray<string>) =>
+  logs.filter((line) => line.includes("Refused human input"));
+
+/** Sends turns through the real WebSocket authorization middleware as `session`. */
+const dispatchClient = (
+  session: EnvironmentAuth.AuthenticatedSession,
+  onTurn: (command: OrchestrationV2Command) => void = () => undefined,
+) =>
+  RpcTest.makeClient(dispatchGroup).pipe(
+    Effect.provide(
+      Layer.merge(
+        dispatchGroup.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, (command) =>
+          Effect.sync(() => {
+            onTurn(command);
+            return { sequence: 1 };
+          }),
+        ),
+        RpcAuthorization.layer(session.scopes, undefined, session.principal),
+      ),
+    ),
+  );
+
 const message = (id: string): OrchestrationV2Command => ({
   type: "message.dispatch",
   createdBy: "user",
@@ -172,22 +194,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           });
         };
         // As ws.ts does, whatever passes the WebSocket middleware is stamped as the user's.
-        const wsHandler = dispatchGroup.toLayerHandler(
-          ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
-          (command) =>
-            Effect.sync(() => {
-              land(withCreationProvenance(command, { createdBy: "user", creationSource: "web" }));
-              return { sequence: arrived.length };
-            }),
-        );
         const wsClient = (session: EnvironmentAuth.AuthenticatedSession) =>
-          RpcTest.makeClient(dispatchGroup).pipe(
-            Effect.provide(
-              Layer.merge(
-                wsHandler,
-                RpcAuthorization.layer(session.scopes, undefined, session.principal),
-              ),
-            ),
+          dispatchClient(session, (command) =>
+            land(withCreationProvenance(command, { createdBy: "user", creationSource: "web" })),
           );
 
         // MCP and CLI agent sends dispatch in-process, tagged as the agent, never over the socket.
@@ -199,9 +208,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         );
         land(handoff("agent-handoff"));
 
+        // A directly issued session cannot borrow the desktop app's subject.
         const raw = yield* auth.issueSession({
           scopes: AuthAdministrativeClientScopes,
-          label: "curl",
+          subject: "desktop-bootstrap",
+          label: "websocat",
         });
         const rawSession = yield* auth.authenticateHttpRequest(bearer(raw.token));
         const rawClient = yield* wsClient(rawSession);
@@ -240,89 +251,32 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           { id: "app", by: "user", text: NOTE },
           { id: "phone", by: "user", text: NOTE },
         ]);
-        expect(logs.filter((line) => line.includes("Refused human input"))).toHaveLength(1);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.merge(
-            layerEnvironmentAuth,
-            Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
-          ),
-        ),
-      );
-    });
-
-    it.effect("logs one denial with the method and principal class, never the payload", () =>
-      Effect.gen(function* () {
-        const logs: Array<string> = [];
-        const auth = yield* EnvironmentAuth.EnvironmentAuth;
-        // A directly issued session cannot borrow the desktop app's subject.
-        const raw = yield* auth.issueSession({ subject: "desktop-bootstrap", label: "websocat" });
-        const session = yield* auth.authenticateHttpRequest(bearer(raw.token));
-        const handled: Array<string> = [];
-        const client = yield* RpcTest.makeClient(dispatchGroup).pipe(
-          Effect.provide(
-            Layer.merge(
-              dispatchGroup.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, (command) =>
-                Effect.sync(() => {
-                  handled.push(command.commandId);
-                  return { sequence: 1 };
-                }),
-              ),
-              RpcAuthorization.layer(session.scopes, undefined, session.principal),
-            ),
-          ),
-        );
-        yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](message("raw")).pipe(
-          Effect.flip,
-          Effect.provide(
-            Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
-          ),
-        );
-
-        const denials = logs.filter((line) => line.includes("Refused human input"));
-        expect(handled).toEqual([]);
+        // One denial with the method and principal class, never the payload.
+        const denials = refusals(logs);
         expect(denials).toHaveLength(1);
-        const line = denials[0]!;
-        expect(line).toContain(`method=${ORCHESTRATION_V2_WS_METHODS.dispatchCommand}`);
-        expect(line).toContain("principal=automation");
-        expect(line).not.toContain("127.0.0.1");
-      }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
-    );
+        expect(denials[0]).toContain(`method=${ORCHESTRATION_V2_WS_METHODS.dispatchCommand}`);
+        expect(denials[0]).toContain("principal=automation");
+        expect(denials[0]).not.toContain("127.0.0.1");
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerEnvironmentAuth, logInto(logs))));
+    });
 
     it.effect("keeps a read-only session's scope error and still logs the refusal once", () =>
       Effect.gen(function* () {
         const logs: Array<string> = [];
         const auth = yield* EnvironmentAuth.EnvironmentAuth;
-        const raw = yield* auth.issueSession({
-          scopes: [AuthOrchestrationReadScope],
-          label: "read-only-cli",
-        });
-        const session = yield* auth.authenticateHttpRequest(bearer(raw.token));
-        const client = yield* RpcTest.makeClient(dispatchGroup).pipe(
-          Effect.provide(
-            Layer.merge(
-              dispatchGroup.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, () =>
-                Effect.succeed({ sequence: 1 }),
-              ),
-              RpcAuthorization.layer(session.scopes, undefined, session.principal),
-            ),
-          ),
+        const raw = yield* auth.issueSession({ scopes: [AuthOrchestrationReadScope] });
+        const client = yield* dispatchClient(
+          yield* auth.authenticateHttpRequest(bearer(raw.token)),
         );
         const refused = yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
           message("read-only"),
-        ).pipe(
-          Effect.flip,
-          Effect.provide(
-            Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
-          ),
-        );
+        ).pipe(Effect.flip, Effect.provide(logInto(logs)));
 
         expect(refused).toMatchObject({
           _tag: "EnvironmentAuthorizationError",
           message: expect.stringContaining("missing required scope"),
         });
-        const denials = logs.filter((line) => line.includes("Refused human input"));
+        const denials = refusals(logs);
         expect(denials).toHaveLength(1);
         expect(denials[0]).toContain("principal=automation");
       }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
@@ -342,28 +296,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const post = (path: string, token: string, body: unknown) =>
           Effect.promise(() => web.handler(postAuth(path, token, body), requestContext));
         const arrived: Array<string> = [];
-        const dispatchAs = (session: EnvironmentAuth.AuthenticatedSession) =>
-          RpcTest.makeClient(dispatchGroup).pipe(
-            Effect.provide(
-              Layer.merge(
-                dispatchGroup.toLayerHandler(
-                  ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
-                  (command) =>
-                    Effect.sync(() => {
-                      arrived.push(command.commandId);
-                      return { sequence: arrived.length };
-                    }),
-                ),
-                RpcAuthorization.layer(session.scopes, undefined, session.principal),
-              ),
-            ),
-          );
+
+        // A T3 Connect device waiting for approval.
+        yield* auth.issueConnectCredential({
+          proofKeyThumbprint: "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE",
+          requireApproval: true,
+        });
+        const [waiting] = (yield* auth.listPairingLinks()).filter(
+          (link) => link.connectDeviceRequest !== undefined,
+        );
+        const pairingLinkId = waiting!.id;
 
         // The CLI's default scopes include access:write, which the pairing route asks for.
         const cli = yield* auth.issueSession({ label: "curl" });
         const mint = yield* post("/api/auth/pairing-token", cli.token, {});
         const approve = yield* post("/api/auth/connect-devices/approve", cli.token, {
-          pairingLinkId: "pairing-link",
+          pairingLinkId,
+        });
+        // A read-only session keeps its scope error, and each refusal is still logged.
+        const readOnly = yield* auth.issueSession({ scopes: [AuthOrchestrationReadScope] });
+        const readOnlyMint = yield* post("/api/auth/pairing-token", readOnly.token, {});
+        const readOnlyApprove = yield* post("/api/auth/connect-devices/approve", readOnly.token, {
+          pairingLinkId,
         });
         // Without the refusal, the code redeems as a desktop device and its turn is the user's.
         if (mint.ok) {
@@ -376,7 +330,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
             desktopMetadata,
           );
           const session = yield* auth.authenticateHttpRequest(bearer(posing.access_token));
-          const client = yield* dispatchAs(session);
+          const client = yield* dispatchClient(session, (command) =>
+            arrived.push(command.commandId),
+          );
           yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](message("posing")).pipe(
             Effect.ignore,
           );
@@ -391,18 +347,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         );
         const appMint = yield* post("/api/auth/pairing-token", phone.access_token, {});
         const appApprove = yield* post("/api/auth/connect-devices/approve", phone.access_token, {
-          pairingLinkId: "pairing-link",
+          pairingLinkId,
         });
 
         expect(mint.status).toBe(403);
         expect(approve.status).toBe(403);
         expect(arrived).toEqual([]);
+        for (const response of [readOnlyMint, readOnlyApprove]) {
+          expect(response.status).toBe(403);
+          expect(yield* Effect.promise(() => response.json())).toMatchObject({
+            code: "insufficient_scope",
+          });
+        }
         expect(appMint.status).toBe(200);
-        expect(appApprove.status).toBe(200);
-        const denials = logs.filter((line) => line.includes("Refused human input"));
-        expect(denials).toHaveLength(2);
-        expect(denials[0]).toContain("method=pairingCredential");
-        expect(denials[1]).toContain("method=approveConnectDevice");
+        expect(yield* Effect.promise(() => appApprove.json())).toEqual({ approved: true });
+        const denials = refusals(logs);
+        expect(denials).toHaveLength(4);
+        expect(denials.map((line) => /method=(\w+)/.exec(line)?.[1])).toEqual([
+          "pairingCredential",
+          "approveConnectDevice",
+          "pairingCredential",
+          "approveConnectDevice",
+        ]);
         for (const line of denials) expect(line).toContain("principal=automation");
       }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),
     );
@@ -434,31 +400,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           );
         const input = { environmentId: EnvironmentId.make("linked-mac") };
 
-        const cli = yield* auth.issueSession({
-          scopes: AuthAdministrativeClientScopes,
-          label: "curl",
-        });
-        const cliSession = yield* auth.authenticateHttpRequest(bearer(cli.token));
-        const cliClient = yield* pairAs(cliSession);
+        const cli = yield* auth.issueSession({ label: "curl" });
+        // RpcAuthorization.test.ts covers a paired device that may still ask.
+        const cliClient = yield* pairAs(yield* auth.authenticateHttpRequest(bearer(cli.token)));
         const refused = yield* cliClient[WS_METHODS.peerLinksPairClient](input).pipe(
           Effect.flip,
-          Effect.provide(
-            Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))]),
-          ),
+          Effect.provide(logInto(logs)),
         );
-        const desktop = yield* auth.exchangeBootstrapCredentialForAccessToken(
-          DESKTOP_TOKEN,
-          undefined,
-          desktopMetadata,
-        );
-        const appClient = yield* pairAs(
-          yield* auth.authenticateHttpRequest(bearer(desktop.access_token)),
-        );
-        yield* appClient[WS_METHODS.peerLinksPairClient](input);
 
         expect(refused).toMatchObject({ _tag: "EnvironmentAuthorizationError" });
-        expect(asked).toEqual(["linked-mac"]);
-        const denials = logs.filter((line) => line.includes("Refused human input"));
+        expect(asked).toEqual([]);
+        const denials = refusals(logs);
         expect(denials).toHaveLength(1);
         expect(denials[0]).toContain(`method=${WS_METHODS.peerLinksPairClient}`);
       }).pipe(Effect.scoped, Effect.provide(layerEnvironmentAuth)),

@@ -131,19 +131,27 @@ export function failEnvironmentInvalidRequest(reason: EnvironmentRequestInvalidR
 }
 
 /**
- * A pairing code or an approved Connect device redeems as a paired device, which may send a
- * person's input, so only the app or a paired device may mint one. Logs each refusal once.
+ * Requires access:write. A pairing code or an approved Connect device redeems as a paired device,
+ * which may send a person's input, so when `pairsDevice` only the app or a paired device may mint
+ * one. Each refusal logs once, even when a missing scope is the error returned.
  */
-const requireHumanSessionToPair = Effect.fn("environment.auth.requireHumanSessionToPair")(
-  function* (method: string) {
-    const { principal = "automation" } = yield* EnvironmentAuthenticatedPrincipal;
-    if (principal === "desktop-app" || principal === "paired-device") return;
+const requireAccessWriteToPair = Effect.fn("environment.auth.requireAccessWriteToPair")(function* (
+  method: string,
+  pairsDevice: boolean,
+) {
+  const session = yield* EnvironmentAuthenticatedPrincipal;
+  const { principal = "automation" } = session;
+  const refused = pairsDevice && principal !== "desktop-app" && principal !== "paired-device";
+  if (refused) {
     yield* Effect.logWarning(HUMAN_INPUT_REFUSED_LOG).pipe(
       Effect.annotateLogs({ method, principal }),
     );
+  }
+  if (refused || !session.scopes.has(AuthAccessWriteScope)) {
     return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
-  },
-);
+  }
+  return session;
+});
 
 export function failEnvironmentScopeRequired(requiredScope: AuthEnvironmentScope) {
   return currentEnvironmentTraceId.pipe(
@@ -528,11 +536,11 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.auth.pairingCredential")(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.identifier);
-            const session = yield* requireEnvironmentScope(AuthAccessWriteScope);
             // A code with an access level redeems as an agent or a link, never as a device.
-            if (args.payload.access === undefined) {
-              yield* requireHumanSessionToPair("pairingCredential");
-            }
+            const session = yield* requireAccessWriteToPair(
+              "pairingCredential",
+              args.payload.access === undefined,
+            );
             const delegatedScopes = args.payload.access
               ? mcpClientScopes(args.payload.access)
               : (args.payload.scopes ?? AuthStandardClientScopes);
@@ -606,8 +614,7 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.auth.approveConnectDevice")(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.identifier);
-            yield* requireEnvironmentScope(AuthAccessWriteScope);
-            yield* requireHumanSessionToPair("approveConnectDevice");
+            yield* requireAccessWriteToPair("approveConnectDevice", true);
             const approved = yield* serverAuth.approveConnectDevice(args.payload.pairingLinkId);
             return { approved };
           },
