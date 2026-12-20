@@ -497,6 +497,8 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
               subject: input.sessionSubject,
               method: "bearer-access-token",
               scopes: [...AuthEnvironmentScope.literals],
+              // The benchmark stands in for the app, which sends turns.
+              principal: "desktop-app",
             }),
           ),
         }),

@@ -121,7 +121,36 @@ export interface AuthenticatedSession {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
   readonly expiresAt?: DateTime.DateTime;
+  /** Who the session speaks for; only the desktop app and paired devices carry a person's input. */
+  readonly principal: SessionPrincipal;
 }
+
+export type SessionPrincipal = "desktop-app" | "paired-device" | "automation";
+
+/** Subjects only a redeemed pairing credential issues: a link, T3 Connect, the startup link, dev. */
+const PAIRED_DEVICE_SUBJECTS: ReadonlySet<string> = new Set([
+  "one-time-token",
+  CLOUD_CONNECT_SUBJECT,
+  INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT,
+  "reusable-dev-token",
+  "reusable-dev-token-child",
+]);
+
+/**
+ * Decided from the verified token's subject and the client row the server stored when it issued
+ * the session. `issueSession`, which the CLI and scripts use, stores every session as a bot
+ * whatever subject its caller names, so a directly issued session is always automation.
+ */
+export const sessionPrincipal = (session: {
+  readonly subject: string;
+  readonly client: AuthClientMetadata;
+}): SessionPrincipal => {
+  if (session.client.deviceType === undefined || session.client.deviceType === "bot") {
+    return "automation";
+  }
+  if (session.subject === "desktop-bootstrap") return "desktop-app";
+  return PAIRED_DEVICE_SUBJECTS.has(session.subject) ? "paired-device" : "automation";
+};
 
 const serverAuthInternalErrorContext = {
   cause: Schema.Defect(),
@@ -890,6 +919,7 @@ export const make = Effect.gen(function* () {
         scopes: session.scopes,
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+        principal: sessionPrincipal(session),
       })),
     );
 
@@ -1670,6 +1700,7 @@ export const make = Effect.gen(function* () {
               ? { proofKeyThumbprint: session.proofKeyThumbprint }
               : {}),
             ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+            principal: sessionPrincipal(session),
           };
         }
       }

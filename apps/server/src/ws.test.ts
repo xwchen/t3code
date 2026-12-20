@@ -420,6 +420,7 @@ const makeServerConfigRpcLayer = (id: string, scopes: ReadonlyArray<AuthEnvironm
       subject: id,
       method: "browser-session-cookie",
       scopes: [...scopes],
+      principal: "automation",
     },
     settingsClient: { secretReferences: true },
   });
@@ -1677,6 +1678,7 @@ it.live.each([
             subject,
             method: "bearer-access-token",
             scopes: [],
+            principal: "automation",
           }),
       }),
       overrideService(SessionStore.SessionStore, {

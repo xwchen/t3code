@@ -708,7 +708,9 @@ it.effect("answering a secret request with a reference needs provider management
     );
     const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
       RpcTest.makeClient(group).pipe(
-        Effect.provide(Layer.merge(handler, RpcAuthorization.layer(scopes))),
+        Effect.provide(
+          Layer.merge(handler, RpcAuthorization.layer(scopes, undefined, "desktop-app")),
+        ),
       );
     const request = { threadId: ThreadId.make("thread"), turnItemId: TurnItemId.make("item") };
     const reference = {
@@ -928,7 +930,12 @@ it.effect("requires provider management to send /logout through chat", () =>
       { type: "image" as const, id: "shot", name: "shot.png", mimeType: "image/png", sizeBytes: 1 },
     ];
     const operator = yield* RpcTest.makeClient(group).pipe(
-      Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthOrchestrationOperateScope]))),
+      Effect.provide(
+        Layer.merge(
+          handler,
+          RpcAuthorization.layer([AuthOrchestrationOperateScope], undefined, "desktop-app"),
+        ),
+      ),
     );
     const dispatch = operator[ORCHESTRATION_V2_WS_METHODS.dispatchCommand];
     yield* dispatch(message("hello", "hello"));
@@ -945,7 +952,11 @@ it.effect("requires provider management to send /logout through chat", () =>
       Effect.provide(
         Layer.merge(
           handler,
-          RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthProvidersManageScope]),
+          RpcAuthorization.layer(
+            [AuthOrchestrationOperateScope, AuthProvidersManageScope],
+            undefined,
+            "desktop-app",
+          ),
         ),
       ),
     );

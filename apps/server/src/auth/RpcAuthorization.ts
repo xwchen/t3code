@@ -39,6 +39,7 @@ import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
+import type { SessionPrincipal } from "./EnvironmentAuth.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
@@ -382,18 +383,58 @@ const requiredScopesForRpcCall = (
 };
 
 /**
+ * Methods that carry a person's own input: a turn, a thread they start, an approval or an answer.
+ * Whole methods are listed, so no command type or payload field can route around the check.
+ */
+export const HUMAN_INPUT_RPC_METHODS: ReadonlySet<string> = new Set([
+  ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+  ORCHESTRATION_V2_WS_METHODS.launchThread,
+  WS_METHODS.secretsAnswerRequest,
+  WS_METHODS.secretsStorePasted,
+  WS_METHODS.agentFeedbackAnswerRequest,
+  WS_METHODS.workflowsAnswer,
+  WS_METHODS.workspaceApproveLayoutCommands,
+  // An imported session's thread is recorded as the user's.
+  WS_METHODS.serverImportAcpRegistrySession,
+]);
+
+const humanInputRefused = (method: string, principal: SessionPrincipal) =>
+  Effect.logWarning(
+    "Refused human input from a session that is not the app or a paired device.",
+  ).pipe(
+    Effect.annotateLogs({ method, principal }),
+    Effect.andThen(
+      Effect.fail(
+        new EnvironmentAuthorizationError({
+          message: "Only the T3 Code app or a paired device can send a person's input.",
+          requiredScope: requiredScopeForRpcMethod(method),
+        }),
+      ),
+    ),
+  );
+
+/**
  * `onAuthorized` runs once after an authorized request succeeds; for a stream
  * RPC, that is when the stream completes. Every RPC passes through here, so it
  * is the one place to observe requests without wrapping each handler.
+ * `principal` comes from the authenticated session; without one, the session is automation.
  */
 export const layer = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   onAuthorized?: (method: string, payload: unknown) => Effect.Effect<void>,
+  principal: SessionPrincipal = "automation",
 ) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
     const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
     if (requiredScope !== undefined) return Effect.fail(rpcAuthorizationError(requiredScope));
+    if (
+      HUMAN_INPUT_RPC_METHODS.has(rpc._tag) &&
+      principal !== "desktop-app" &&
+      principal !== "paired-device"
+    ) {
+      return humanInputRefused(rpc._tag, principal);
+    }
     return onAuthorized === undefined
       ? effect
       : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
